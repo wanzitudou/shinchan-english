@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>答案之书</title>
+<meta name="description" content="心里想一个问题，点开这本书，等三秒，答案浮现。娱乐灵感，非预测。">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body {
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", serif;
+    background: radial-gradient(120% 90% at 50% 0%, #2b2140 0%, #171126 55%, #0d0918 100%);
+    color: #f3ead8; overflow: hidden;
+    display: flex; flex-direction: column; align-items: center;
+    padding: env(safe-area-inset-top) 20px env(safe-area-inset-bottom);
+    user-select: none;
+  }
+  .stars { position: fixed; inset: 0; pointer-events: none; opacity: .7; }
+  .stars i { position: absolute; width: 2px; height: 2px; border-radius: 50%; background: #ffe9b8; animation: tw 3s ease-in-out infinite; }
+  @keyframes tw { 0%,100% { opacity: .25; } 50% { opacity: 1; } }
+  header { text-align: center; margin-top: 6vh; z-index: 1; }
+  h1 { font-size: clamp(30px, 8vw, 44px); letter-spacing: .35em; text-indent: .35em; font-weight: 600; color: #f6e7c1; }
+  .sub { margin-top: 12px; font-size: 15px; color: #cbbfa3; letter-spacing: .12em; }
+  main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; z-index: 1; }
+  .book-wrap { perspective: 1200px; cursor: pointer; }
+  .book {
+    position: relative; width: min(62vw, 260px); aspect-ratio: 3 / 4.1;
+    transform-style: preserve-3d; transition: transform .9s cubic-bezier(.4,.1,.2,1);
+  }
+  .book.open { transform: rotateY(-14deg) translateX(6%); }
+  .cover, .page {
+    position: absolute; inset: 0; border-radius: 6px 14px 14px 6px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px 20px; text-align: center;
+  }
+  .page {
+    background: linear-gradient(100deg, #e9dcbc, #f7efdb 18%, #f3e8cd);
+    color: #4a3a22; box-shadow: 0 24px 60px rgba(0,0,0,.55);
+  }
+  .cover {
+    background: linear-gradient(135deg, #4b2e63, #2e1a45 60%, #221335);
+    border: 1px solid rgba(246,231,193,.45);
+    box-shadow: inset 0 0 0 6px rgba(246,231,193,.08), 0 24px 60px rgba(0,0,0,.6);
+    transform-origin: left center; backface-visibility: hidden;
+    transition: transform .9s cubic-bezier(.4,.1,.2,1), opacity .5s ease .35s;
+    z-index: 2;
+  }
+  .book.open .cover { transform: rotateY(-158deg); opacity: 0; pointer-events: none; }
+  .cover .moon { font-size: 44px; color: #f6e7c1; line-height: 1; }
+  .cover .name { margin-top: 18px; font-size: 26px; letter-spacing: .4em; text-indent: .4em; color: #f6e7c1; }
+  .cover .en-name { margin-top: 10px; font-size: 11px; letter-spacing: .3em; color: #b9a67f; }
+  .cover .hint { margin-top: 34px; font-size: 14px; color: #d8c9a4; letter-spacing: .15em; animation: pulse 2.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+  .waiting { font-size: 17px; color: #7a6742; letter-spacing: .25em; display: none; }
+  .waiting .dots::after { content: ""; animation: dots 1.2s steps(4) infinite; }
+  @keyframes dots { 0% { content: ""; } 25% { content: "·"; } 50% { content: "··"; } 75% { content: "···"; } }
+  .answer { display: none; opacity: 0; transform: translateY(10px); transition: opacity .8s ease, transform .8s ease; }
+  .answer.show { opacity: 1; transform: none; }
+  .answer .zh { font-size: clamp(22px, 6vw, 30px); line-height: 1.55; font-weight: 600; }
+  .answer .en { margin-top: 14px; font-size: 13px; line-height: 1.6; color: #8a764f; font-style: italic; }
+  .again {
+    margin-top: 36px; display: none; cursor: pointer;
+    background: rgba(246,231,193,.1); color: #f6e7c1;
+    border: 1px solid rgba(246,231,193,.5); border-radius: 999px;
+    padding: 12px 34px; font-size: 16px; letter-spacing: .2em; text-indent: .2em;
+    font-family: inherit;
+  }
+  .again:active { background: rgba(246,231,193,.25); }
+  footer { padding: 18px 0 22px; font-size: 12px; color: #8d7f63; letter-spacing: .1em; text-align: center; z-index: 1; }
+</style>
+</head>
+<body>
+<div class="stars" id="stars"></div>
+<header>
+  <h1>答案之书</h1>
+  <p class="sub">心里想一个问题，再点开这本书</p>
+</header>
+<main>
+  <div class="book-wrap" id="bookWrap" role="button" aria-label="点开答案之书">
+    <div class="book" id="book">
+      <div class="page">
+        <p class="waiting" id="waiting">答案正在浮现<span class="dots"></span></p>
+        <div class="answer" id="answer">
+          <p class="zh" id="answerZh"></p>
+          <p class="en" id="answerEn"></p>
+        </div>
+      </div>
+      <div class="cover">
+        <div class="moon">☾</div>
+        <div class="name">答案之书</div>
+        <div class="en-name">THE BOOK OF ANSWERS</div>
+        <div class="hint">想好了，就点开我</div>
+      </div>
+    </div>
+  </div>
+  <button class="again" id="again">再问一次</button>
+</main>
+<footer>500 条短句随机翻页 · 娱乐灵感，非预测，决定请靠自己</footer>
+<script src="answers.js"></script>
+<script>
+(function () {
+  var stars = document.getElementById('stars');
+  for (var i = 0; i < 70; i++) {
+    var s = document.createElement('i');
+    s.style.left = Math.random() * 100 + '%';
+    s.style.top = Math.random() * 100 + '%';
+    s.style.animationDelay = (Math.random() * 3) + 's';
+    stars.appendChild(s);
+  }
+  var book = document.getElementById('book');
+  var wrap = document.getElementById('bookWrap');
+  var waiting = document.getElementById('waiting');
+  var answer = document.getElementById('answer');
+  var zh = document.getElementById('answerZh');
+  var en = document.getElementById('answerEn');
+  var again = document.getElementById('again');
+  var state = 'closed';
+  var lastIndex = -1;
+  var timer = null;
+  function pick() {
+    var list = window.ANSWERS || [];
+    if (!list.length) return { zh: '先深呼吸，再想一想', en: 'Take a breath and think again' };
+    var idx;
+    do { idx = Math.floor(Math.random() * list.length); } while (list.length > 1 && idx === lastIndex);
+    lastIndex = idx;
+    return list[idx];
+  }
+  function openBook() {
+    if (state !== 'closed') return;
+    state = 'waiting';
+    book.classList.add('open');
+    answer.classList.remove('show');
+    answer.style.display = 'none';
+    waiting.style.display = 'block';
+    again.style.display = 'none';
+    timer = setTimeout(function () {
+      var a = pick();
+      zh.textContent = a.zh;
+      en.textContent = a.en;
+      waiting.style.display = 'none';
+      answer.style.display = 'block';
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () { answer.classList.add('show'); });
+      });
+      again.style.display = 'block';
+      state = 'shown';
+    }, 3000);
+  }
+  function reset() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    state = 'closed';
+    book.classList.remove('open');
+    again.style.display = 'none';
+    setTimeout(function () {
+      answer.classList.remove('show');
+      answer.style.display = 'none';
+      waiting.style.display = 'none';
+    }, 450);
+  }
+  wrap.addEventListener('click', openBook);
+  again.addEventListener('click', reset);
+})();
+</script>
+</body>
+</html>
