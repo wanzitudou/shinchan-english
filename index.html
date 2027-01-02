@@ -910,6 +910,7 @@ function chosenPartner(){
   var idx=parseInt(v,10);return isNaN(idx)?null:idx;
 }
 function applyHomePartner(){
+  if(window.__LABI_THEME_HERO__)return; /* 闯关旁图案已随主题换,不再被伙伴图覆盖 */
   if(!window.__A__)return;
   var idx=chosenPartner();var st=readState();
   var src=(idx!==null&&window.__A__[idx]&&(partnerUnlocked(idx,st)||shop.owned.indexOf('p-vip')>=0&&idx===53))?window.__A__[idx]:window.__A__[0];
@@ -1219,10 +1220,6 @@ function enhanceAvatar(){
         img.setAttribute('role','button');
         img.setAttribute('aria-label','换头像');
         img.addEventListener('click',openAvatarPicker);
-        var hint=document.createElement('span');
-        hint.textContent='点头像可换';
-        hint.style.cssText='display:block;text-align:center;font-size:12px;font-weight:900;opacity:.65;margin-top:2px';
-        if(img.parentNode)img.parentNode.insertBefore(hint,img.nextSibling);
       }
     }
   }
@@ -1519,11 +1516,28 @@ function state(){return ls("labi-english-state-"+ACC)||{}}
 function shop(){var s=ls("labi-shop-"+ACC)||{};if(typeof s.spentXp!=="number")s.spentXp=0;if(typeof s.spentGems!=="number")s.spentGems=0;if(!Array.isArray(s.owned))s.owned=[];return s}
 function balances(){var s=state(),sh=shop();return{xp:Math.max(0,(s.xp||0)-sh.spentXp),gems:Math.max(0,(s.gems||0)-sh.spentGems)}}
 function curId(){return localStorage.getItem("labi-theme-"+ACC)||(state().settings&&state().settings.theme)||"watercolor"}
+function rgba(hex,a){var n=parseInt(hex.slice(1),16);return "rgba("+(n>>16&255)+","+(n>>8&255)+","+(n&255)+","+a+")"}
 function apply(){var id=curId(),th=T.find(function(x){return x.id===id})||T[0],pal=PAL[th.id]||PAL.watercolor;
 var st=document.getElementById("labi-theme-style");if(!st){st=document.createElement("style");st.id="labi-theme-style";document.head.appendChild(st)}
-st.textContent=":root{--bg:"+pal[0]+"!important;--surface:"+pal[1]+"!important;--text:"+pal[2]+"!important;--border:"+pal[3]+"!important;--accent:"+pal[4]+"!important;--on-accent:#fff!important;--ink:"+pal[2]+"!important;--accent-soft:"+pal[3]+"!important}body{background-color:"+pal[0]+"!important;color:"+pal[2]+"!important}.card-chunky{background:"+pal[1]+"!important;color:"+pal[2]+"!important;border-color:"+pal[3]+"!important}.btn-chunky{border-color:"+pal[3]+"!important}";
-var bg=document.getElementById("theme-bg");if(!bg){bg=document.createElement("div");bg.id="theme-bg";bg.style.cssText="position:fixed;inset:0;z-index:0;pointer-events:none;background-size:cover;background-position:center;opacity:.32";document.body.prepend(bg)}
-bg.style.backgroundImage="url("+th.img+")";document.documentElement.dataset.theme=th.id;}
+/* 主题图作全界面背景:--bg/--surface 改半透明,所有页面(学习路径/做题/生词本/成长)都透出主题图;卡片92%不透明+轻模糊保文字可读 */
+st.textContent=":root{--bg:"+rgba(pal[0],.42)+"!important;--surface:"+rgba(pal[1],.92)+"!important;--text:"+pal[2]+"!important;--border:"+pal[3]+"!important;--accent:"+pal[4]+"!important;--on-accent:#fff!important;--ink:"+pal[2]+"!important;--accent-soft:"+rgba(pal[3],.8)+"!important}"
++"body{background-color:"+pal[0]+"!important;color:"+pal[2]+"!important}"
++"[data-generated-space-root]{background:transparent!important}"
++".card-chunky{background:"+rgba(pal[1],.92)+"!important;color:"+pal[2]+"!important;border-color:"+pal[3]+"!important;backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px)}"
++".btn-chunky{border-color:"+pal[3]+"!important}"
++"nav{background:"+rgba(pal[1],.95)+"!important;backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}";
+var bg=document.getElementById("theme-bg");if(!bg){bg=document.createElement("div");bg.id="theme-bg";bg.style.cssText="position:fixed;inset:0;z-index:0;pointer-events:none;background-size:cover;background-position:center;opacity:.96";document.body.prepend(bg)}
+bg.style.backgroundImage="url("+th.img+")";
+/* 可读性遮罩:主题色渐变压一层,图看得清、字不花 */
+var veil=document.getElementById("theme-veil");if(!veil){veil=document.createElement("div");veil.id="theme-veil";veil.style.cssText="position:fixed;inset:0;z-index:0;pointer-events:none";bg.after(veil)}
+veil.style.background="linear-gradient(180deg,"+rgba(pal[0],.30)+" 0%,"+rgba(pal[0],.46)+" 55%,"+rgba(pal[0],.58)+" 100%)";
+document.documentElement.dataset.theme=th.id;
+/* 学习路径「今天也来闯一关吧」旁图案随主题换:当前主题图方形裁切缩略 */
+window.__LABI_THEME_HERO__=th.img;
+document.querySelectorAll('img[alt="学习伙伴向你招手"]').forEach(function(im){
+if(im.getAttribute("src")!==th.img)im.setAttribute("src",th.img);
+im.style.objectFit="cover";im.style.width="min(160px,36vw)";im.style.height="auto";im.style.aspectRatio="1/1";
+im.style.borderRadius="24px";im.style.border="3px solid "+pal[3];im.style.boxShadow="0 4px 0 "+pal[3];});}
 function panel(){var sh=shop(),b=balances(),cur=curId();
 var d=document.createElement("div");d.style.cssText="position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.45);overflow:auto;padding:16px";
 d.innerHTML='<div style="background:var(--surface);color:var(--text);border-radius:24px;max-width:720px;margin:auto;padding:16px"><h3 style="margin:0 0 4px">🎨 主题背景收藏</h3><p style="font-weight:900">可用余额：⭐ 星星 '+b.xp+' · 💎 钻石 '+b.gems+'<br><small style="opacity:.7">和右上角、小商店同一余额；换主题全站统一变更</small></p><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px">'+T.map(function(t){var owned=t.price===0||sh.owned.includes("theme-"+t.id),isCur=cur===t.id;return '<button data-id="'+t.id+'" style="border:3px solid '+(isCur?"var(--accent)":"var(--border)")+';border-radius:16px;overflow:hidden;background:var(--surface);color:var(--text);text-align:left;padding:0"><img src="'+t.img+'" style="width:100%;height:80px;object-fit:cover;'+(owned?"":"opacity:.45;filter:grayscale(1)")+'"><span style="display:block;padding:6px;font-weight:900;font-size:13px">'+t.name+'<br><small style="opacity:.7">'+(isCur?"使用中":owned?t.use:t.price+(t.currency==="xp"?"⭐":"💎")+"解锁")+'</small></span></button>'}).join("")+'</div><button id="th-close" style="width:100%;margin-top:12px;padding:12px;border-radius:16px;font-weight:900;background:var(--accent);color:var(--on-accent);border:none">关闭</button></div>';
