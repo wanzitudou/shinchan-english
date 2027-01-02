@@ -509,7 +509,7 @@ function showFeedback(){
   d.querySelector('#fb-close').onclick=function(){d.remove()};
   d.onclick=function(e){if(e.target===d)d.remove()};
 }
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mountFeedback);else mountFeedback();
+/* feedback button removed 2027-01-02 */
 
 
 }catch(e){console.error('labi wrapper',e)}
