@@ -320,7 +320,7 @@ function showMic(){
    +'<button id="mic-rec" style="width:100%;margin-top:10px;padding:16px;border:0;border-radius:16px;background:#e11d48;color:#fff;font-size:18px;font-weight:900">开始录音跟读</button>'
    +'<button id="mic-play" style="width:100%;margin-top:8px;padding:12px;border:0;border-radius:14px;background:#dcfce7;font-weight:900;display:none">▶ 回放我的录音</button>'
    +'<div id="mic-result" style="margin-top:12px;font-size:15px;font-weight:700;color:#374151;text-align:center"></div>'
-   +'<div style="margin-top:8px;font-size:13px;color:#888;text-align:center">'+(SR?'录完自动评分：语音识别看读对了多少词，再结合节奏。':'录完自动评分：按节奏、时长和声音完整度打分，也可以回放和标准音对比。')+'</div>'
+   +'<div style="margin-top:8px;font-size:13px;color:#888;text-align:center">'+(SR?'录完自动评分（60分过关线）：语音识别看读对了多少词，再结合节奏、时长和完整度，不是逐个音素纠错。':'录完自动评分（60分过关线）：按节奏、时长和声音完整度打分，不是逐个音素纠错；也可以回放和标准音对比。')+'</div>'
    +'<button id="mic-close" style="width:100%;margin-top:12px;padding:12px;border:0;border-radius:14px;background:#111827;color:#fff;font-weight:900">关闭</button></div>';
   document.body.appendChild(d);
   var sentEl=d.querySelector('#mic-sent'),resEl=d.querySelector('#mic-result'),recBtn=d.querySelector('#mic-rec'),playBtn=d.querySelector('#mic-play');
@@ -344,7 +344,7 @@ function showMic(){
     if(heardText)detail.push('识别到：<b>'+heardText.replace(/</g,'&lt;')+'</b>');
     if(recogPct!==null)detail.push('读对词 '+recogPct+' 分');
     if(acousticPct!==null)detail.push('节奏完整度 '+acousticPct+' 分');
-    resEl.innerHTML=detail.join(' · ')+'<br>跟读得分：<b style="font-size:26px;color:'+(pct>=80?'#16a34a':pct>=50?'#d97706':'#e11d48')+'">'+pct+' 分</b> '+(pct>=80?'读得很棒！':pct>=50?'不错，再读一遍更准。':'慢慢读，大声一点再试一次。');
+    resEl.innerHTML=detail.join(' · ')+'<br>跟读得分：<b style="font-size:26px;color:'+(pct>=80?'#16a34a':pct>=60?'#d97706':'#e11d48')+'">'+pct+' 分</b> '+(pct>=80?'读得很棒，过关啦！':pct>=60?'过关啦（60分线），再读一遍更准。':'还没到60分，慢慢读、大声一点，再读一遍试试，不扣心。');
   }
   function score(heard){
     heardText=heard;
@@ -2303,6 +2303,511 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
 setInterval(yxMountBtn,1500);
 })();
 
+</script>
+<script>
+/* 跟读过关门槛（2027-01-02）：学一学进小题、每题下一题/完成本关、胡雅欣标记已背前，
+   必须录音跟读评分 >=60 才能继续；低分可多次重读，零惩罚不扣心。
+   评分口径：声学节奏 / 时长 / 声音完整度（非逐音素纠错），界面如实标注。
+   无麦克风 / 权限被拒 / 浏览器不支持时给降级路：明确提示 + 可跳过，但记录标记未验证，不假装已评分。
+   三账号（a1 小柚 / a2 二年级 / a3 胡雅欣）都适用；管理员测试模式不拦（不记录）。 */
+(function(){
+"use strict";
+var PASS=60;
+var bypassBtn=null,bypassUntil=0,gateOpen=false;
+function accId(){try{return (window.__LABI_ACCOUNT__&&window.__LABI_ACCOUNT__.id)||"a1"}catch(e){return "a1"}}
+function logGate(rec){
+  try{
+    var k="labi-read-gate-"+accId();
+    var list=JSON.parse(localStorage.getItem(k)||"[]");
+    if(!Array.isArray(list))list=[];
+    list.push(rec);if(list.length>300)list=list.slice(list.length-300);
+    localStorage.setItem(k,JSON.stringify(list));
+  }catch(e){}
+}
+function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}
+function isTestMode(overlay){
+  try{return !!(overlay&&/测试中/.test(overlay.textContent||""))}catch(e){return false}
+}
+function englishOK(t){
+  t=String(t||"").trim();
+  var latin=(t.match(/[A-Za-z]/g)||[]).length;
+  var han=(t.match(/[一-鿿]/g)||[]).length;
+  return latin>=2&&han<=latin;
+}
+function latinRun(t){
+  var runs=String(t||"").match(/[A-Za-z][A-Za-z'’ ,.!?;:-]*/g)||[];
+  runs=runs.map(function(r){return r.replace(/___+/g," ").replace(/\s+/g," ").trim()}).filter(function(r){return (r.match(/[A-Za-z]/g)||[]).length>=3});
+  runs.sort(function(a,b){return b.length-a.length});
+  return runs[0]||"";
+}
+/* ---------- 评分：节奏 / 时长 / 完整度，非逐音素 ---------- */
+function envelope(buf){
+  var ch=buf.getChannelData(0),sr=buf.sampleRate,frame=Math.max(256,Math.floor(sr*0.05)),env=[],peak=0,i,j,sum,n,rms;
+  for(i=0;i<ch.length;i+=frame){sum=0;n=Math.min(frame,ch.length-i);for(j=0;j<n;j++){var v=ch[i+j];sum+=v*v}rms=Math.sqrt(sum/n);env.push(rms);if(rms>peak)peak=rms}
+  if(!peak)return{dur:0,env:[],voiced:0,peak:0,segments:0};
+  var th=peak*0.08,a=0,b=env.length-1;
+  while(a<b&&env[a]<th)a++;while(b>a&&env[b]<th)b--;
+  var cut=env.slice(a,b+1);
+  var voiced=cut.filter(function(v){return v>peak*0.15}).length/Math.max(1,cut.length);
+  var seg=0,inSeg=false;
+  cut.forEach(function(v){var on=v>peak*0.18;if(on&&!inSeg){seg++;inSeg=true}else if(!on){inSeg=false}});
+  return{dur:cut.length*0.05,env:cut.map(function(v){return v/peak}),voiced:voiced,peak:peak,segments:seg};
+}
+function scoreReading(env,text){
+  if(!env||env.peak<0.01||env.dur<0.2)return{score:0,detail:"几乎没录到声音，靠近一点、大声一点再读。"};
+  var words=String(text||"").match(/[A-Za-z']+/g)||[];
+  var wc=Math.max(1,words.length);
+  var expected=Math.max(0.7,0.42*wc+0.35); /* 孩子慢读的预期时长（秒） */
+  var ratio=env.dur/expected;
+  var durSigma=ratio<1?0.55:0.85; /* 读得慢比抢读宽容：慢读不该被判不及格 */
+  var durScore=Math.exp(-Math.pow(Math.log(ratio),2)/(2*durSigma*durSigma));
+  /* 完整度：有声占比太低=断断续续/没读完，太高=一口气糊过去 */
+  var voicedScore=Math.max(0,1-Math.abs(env.voiced-0.72)*1.7);
+  /* 节奏：有声段数与词数大致对得上（连读会合并，所以宽容） */
+  var segExpected=Math.max(1,Math.round(wc*0.7));
+  var segRatio=env.segments/segExpected;
+  var segScore=Math.exp(-Math.pow(Math.log(Math.max(0.15,segRatio)),2)/(2*0.8*0.8));
+  /* 起伏：包络有变化才像在读句子，不是平直噪声 */
+  var m=env.env.reduce(function(p,v){return p+v},0)/Math.max(1,env.env.length);
+  var sd=Math.sqrt(env.env.reduce(function(p,v){return p+(v-m)*(v-m)},0)/Math.max(1,env.env.length));
+  var varScore=Math.max(0,Math.min(1,sd/0.28));
+  var volScore=Math.max(0,Math.min(1,env.peak/0.12));
+  var score=Math.round(100*(durScore*0.35+voicedScore*0.25+segScore*0.15+varScore*0.1+volScore*0.15));
+  var hints=[];
+  if(ratio<0.55)hints.push("读得太快/太短，可能没读完，慢慢把每个词读完");
+  else if(ratio>1.9)hints.push("停顿有点久，连起来读会更顺");
+  if(env.voiced<0.4)hints.push("声音断断续续，靠近一点大声读");
+  if(env.peak<0.04)hints.push("声音太小，大声一点");
+  return{score:score,detail:hints.length?hints.join("；")+"。":"节奏和完整度都不错。"};
+}
+window.__LABI_READ_GATE_SCORE__=scoreReading; /* 便于验收时核评分函数 */
+/* ---------- 门槛面板 ---------- */
+function openGate(opts){
+  /* opts: {text, listenBtn, proceedLabel, onPass(score), onSkipUnverified(reason)} */
+  if(gateOpen)return;
+  gateOpen=true;
+  if(window.__LABI_PAUSE_BGM__)try{window.__LABI_PAUSE_BGM__(true)}catch(e){}
+  var attempts=0,best=null,rec=null,stream=null,chunks=[],audioUrl=null,autoTimer=null,finished=false;
+  var supported=!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.MediaRecorder);
+  var d=document.createElement("div");d.id="labi-read-gate";
+  d.style.cssText="position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center";
+  d.innerHTML='<div style="background:#fff;width:100%;max-width:520px;border-radius:24px 24px 0 0;padding:20px 18px 28px;max-height:94dvh;overflow-y:auto">'
+   +'<div style="font-size:20px;font-weight:900">🎤 跟读过关 · 读到 '+PASS+' 分才能继续</div>'
+   +'<div style="margin-top:6px;font-size:14px;color:#666">先听一遍，再大声跟读。没到 '+PASS+' 分可以重读很多次，不扣心、不扣分。</div>'
+   +'<div id="gate-text" style="font-size:26px;font-weight:900;line-height:1.45;margin:16px 0;text-align:center"></div>'
+   +'<button id="gate-listen" style="width:100%;padding:13px;border:0;border-radius:14px;background:#dbeafe;font-size:16px;font-weight:900;cursor:pointer">🔊 先听标准读法</button>'
+   +'<button id="gate-rec" style="width:100%;margin-top:10px;padding:16px;border:0;border-radius:16px;background:#e11d48;color:#fff;font-size:18px;font-weight:900;cursor:pointer">开始录音跟读</button>'
+   +'<button id="gate-play" style="width:100%;margin-top:8px;padding:12px;border:0;border-radius:14px;background:#dcfce7;font-weight:900;display:none;cursor:pointer">▶ 回放我的录音</button>'
+   +'<div id="gate-result" style="margin-top:12px;font-size:15px;font-weight:700;color:#374151;text-align:center;line-height:1.6"></div>'
+   +'<button id="gate-go" style="width:100%;margin-top:12px;padding:15px;border:0;border-radius:16px;background:#16a34a;color:#fff;font-size:17px;font-weight:900;display:none;cursor:pointer"></button>'
+   +'<button id="gate-skip" style="width:100%;margin-top:10px;padding:13px;border:2px dashed #d97706;border-radius:14px;background:#fffbeb;color:#92400e;font-size:15px;font-weight:900;display:none;cursor:pointer">麦克风用不了，先跳过（会标记为未验证）</button>'
+   +'<div style="margin-top:10px;font-size:12.5px;color:#999;text-align:center">评分口径：按录音的节奏、时长和声音完整度打分，不是逐个音素纠错；读得完整、节奏对就能过。</div>'
+   +'<button id="gate-close" style="width:100%;margin-top:10px;padding:12px;border:0;border-radius:14px;background:#111827;color:#fff;font-weight:900;cursor:pointer">先不读了，回到刚才的页面</button></div>';
+  document.body.appendChild(d);
+  var textEl=d.querySelector("#gate-text"),resEl=d.querySelector("#gate-result"),
+      recBtn=d.querySelector("#gate-rec"),playBtn=d.querySelector("#gate-play"),
+      goBtn=d.querySelector("#gate-go"),skipBtn=d.querySelector("#gate-skip");
+  textEl.textContent=opts.text;
+  goBtn.textContent="过关啦，"+(opts.proceedLabel||"继续")+" →";
+  function cleanup(){
+    if(autoTimer)clearTimeout(autoTimer);
+    if(stream)stream.getTracks().forEach(function(t){try{t.stop()}catch(e){}});
+    gateOpen=false;d.remove();
+  }
+  function degrade(reason,msg){
+    resEl.innerHTML='<span style="color:#b45309">'+esc(msg)+'</span><br>可以先跳过继续，但这次跟读会标记为<b>未验证</b>，不会假装已经评分。修好麦克风后，下次再读。';
+    skipBtn.style.display="block";
+    skipBtn.onclick=function(){
+      if(finished)return;finished=true;
+      logGate({date:new Date().toISOString(),acc:accId(),text:opts.text,score:null,pass:false,unverified:true,reason:reason,attempts:attempts});
+      cleanup();opts.onSkipUnverified(reason);
+    };
+  }
+  if(!supported){
+    recBtn.disabled=true;recBtn.style.opacity=".45";recBtn.textContent="这个浏览器不支持录音";
+    degrade("unsupported","这台设备/浏览器不支持录音（请用 Chrome 打开网址，并允许麦克风）。");
+  }
+  d.querySelector("#gate-listen").onclick=function(){
+    if(window.__LABI_PAUSE_BGM__)try{window.__LABI_PAUSE_BGM__(true)}catch(e){}
+    if(opts.listenBtn&&document.contains(opts.listenBtn)){opts.listenBtn.click();return}
+    if(window.__LABI_PLAY_EN__){window.__LABI_PLAY_EN__(opts.text,0.9);return}
+    try{var u=new SpeechSynthesisUtterance(opts.text);u.lang="en-US";u.rate=0.85;speechSynthesis.cancel();speechSynthesis.speak(u)}
+    catch(e){resEl.textContent="这台设备没有英文朗读引擎，看着文字自己读也可以。"}
+  };
+  playBtn.onclick=function(){if(audioUrl)new Audio(audioUrl).play()};
+  d.querySelector("#gate-close").onclick=function(){if(rec&&rec.state==="recording")try{rec.stop()}catch(e){}cleanup()};
+  function blobBuf(blob){return blob.arrayBuffer?blob.arrayBuffer():new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(r.result)};r.onerror=rej;r.readAsArrayBuffer(blob)})}
+  async function analyze(blob){
+    resEl.textContent="录好了，正在评分…";
+    try{
+      var AC=window.AudioContext||window.webkitAudioContext;
+      if(!AC)throw new Error("no-audio-context");
+      var ctx=new AC();
+      var buf=await ctx.decodeAudioData(await blobBuf(blob));
+      try{ctx.close()}catch(e){}
+      var r=scoreReading(envelope(buf),opts.text);
+      attempts++;if(best===null||r.score>best)best=r.score;
+      if(r.score>=PASS){
+        resEl.innerHTML='跟读得分：<b style="font-size:28px;color:#16a34a">'+r.score+' 分</b> 过关啦！🎉<br>'+esc(r.detail);
+        goBtn.style.display="block";
+        recBtn.textContent="再读一遍（可选）";
+        goBtn.onclick=function(){
+          if(finished)return;finished=true;
+          logGate({date:new Date().toISOString(),acc:accId(),text:opts.text,score:best,pass:true,unverified:false,attempts:attempts});
+          cleanup();opts.onPass(best);
+        };
+      }else{
+        goBtn.style.display="none";
+        resEl.innerHTML='跟读得分：<b style="font-size:28px;color:#e11d48">'+r.score+' 分</b> 还差一点（要 '+PASS+' 分）<br>'+esc(r.detail)+'<br>没关系，不扣心，再读一遍试试（第 '+(attempts+1)+' 次）。';
+        recBtn.textContent="重新录音跟读";
+      }
+    }catch(e){
+      degrade("score-failed","录音录到了，但这台设备没能完成评分。");
+    }
+  }
+  recBtn.onclick=async function(){
+    if(rec&&rec.state==="recording"){rec.stop();return}
+    if(!supported)return;
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    }catch(e){
+      var name=(e&&e.name)||"";
+      if(name==="NotAllowedError"||name==="SecurityError")
+        degrade("permission-denied","麦克风权限被拒绝：请在浏览器弹窗里点「允许」，或到平板设置里给 Chrome 开麦克风权限。");
+      else if(name==="NotFoundError"||name==="OverconstrainedError")
+        degrade("no-microphone","没找到麦克风：这台设备可能没有麦克风，或麦克风被别的软件占用。");
+      else
+        degrade("mic-error","麦克风没能打开（"+(name||"未知错误")+"），请检查平板麦克风权限后再试。");
+      return;
+    }
+    chunks=[];rec=new MediaRecorder(stream);
+    rec.ondataavailable=function(e){chunks.push(e.data)};
+    rec.onstop=function(){
+      if(autoTimer)clearTimeout(autoTimer);
+      if(stream)stream.getTracks().forEach(function(t){try{t.stop()}catch(e){}});
+      recBtn.textContent="开始录音跟读";
+      var blob=new Blob(chunks,{type:rec.mimeType||"audio/webm"});
+      audioUrl=URL.createObjectURL(blob);
+      playBtn.style.display="block";
+      analyze(blob);
+    };
+    rec.start();
+    recBtn.textContent="■ 读完了，点这里停止";
+    resEl.textContent="正在录音，大声把上面的英文读出来…";
+    var wc=(String(opts.text).match(/[A-Za-z']+/g)||[]).length;
+    autoTimer=setTimeout(function(){if(rec&&rec.state==="recording")rec.stop()},Math.min(25000,6000+wc*1600));
+  };
+}
+window.__LABI_READ_GATE__=openGate;
+/* ---------- 拦截：过关后放行原按钮 ---------- */
+function gateThen(btn,text,listenBtn,proceedLabel){
+  openGate({text:text,listenBtn:listenBtn,proceedLabel:proceedLabel,
+    onPass:function(){bypassBtn=btn;bypassUntil=Date.now()+3000;btn.click()},
+    onSkipUnverified:function(){bypassBtn=btn;bypassUntil=Date.now()+3000;btn.click()}});
+}
+function lessonTarget(btn,overlay){
+  var txt=(btn.textContent||"").trim();
+  if(/^我懂啦，开始/.test(txt)){
+    var listen=null,sent="";
+    overlay.querySelectorAll("button").forEach(function(b){if((b.textContent||"").trim()==="听例句")listen=b});
+    if(listen){
+      var box=listen.parentElement&&listen.parentElement.parentElement;
+      var p=box?box.querySelector("p"):null;
+      if(p)sent=p.textContent.trim();
+    }
+    if(!englishOK(sent)){
+      overlay.querySelectorAll("p").forEach(function(p){if(!sent&&englishOK(p.textContent)&&p.textContent.trim().length>8)sent=p.textContent.trim()});
+    }
+    return{text:englishOK(sent)?sent:"Hello, let's learn English.",listenBtn:listen,label:"开始小题"};
+  }
+  /* 下一题 / 完成本关：读本题正确答案（英文） */
+  var status=overlay.querySelector('[role="status"]');
+  var listenAns=null;
+  if(status)status.querySelectorAll("button").forEach(function(b){if((b.textContent||"").trim()==="听答案发音")listenAns=b});
+  var assembled=overlay.querySelector('[aria-label="你排出的句子"],[aria-label="你拼出的词"]');
+  if(assembled){
+    var parts=[];assembled.querySelectorAll("button").forEach(function(b){parts.push(b.textContent.trim())});
+    var joined=assembled.getAttribute("aria-label")==="你排出的句子"?parts.join(" "):parts.join("");
+    if(englishOK(joined))return{text:joined,listenBtn:listenAns,label:txt};
+  }
+  if(status){
+    var bEl=status.querySelector("b");
+    if(bEl&&englishOK(bEl.textContent))return{text:bEl.textContent.trim(),listenBtn:listenAns,label:txt};
+  }
+  var correctOpt=null;
+  overlay.querySelectorAll("button").forEach(function(b){
+    if(!correctOpt&&/border-emerald-400/.test(b.className||"")&&englishOK(b.textContent))correctOpt=b;
+  });
+  if(correctOpt)return{text:correctOpt.textContent.trim(),listenBtn:listenAns,label:txt};
+  var input=overlay.querySelector('input[aria-label="填写答案"]');
+  if(input&&englishOK(input.value))return{text:input.value.trim(),listenBtn:listenAns,label:txt};
+  var stem=overlay.querySelector("h2");
+  var run=stem?latinRun(stem.textContent):"";
+  if(run)return{text:run,listenBtn:listenAns,label:txt};
+  return{text:"I can read English.",listenBtn:listenAns,label:txt,fallback:true};
+}
+document.addEventListener("click",function(e){
+  var btn=e.target&&e.target.closest?e.target.closest("button"):null;
+  if(!btn||gateOpen&&btn.closest&&btn.closest("#labi-read-gate"))return;
+  if(btn===bypassBtn&&Date.now()<bypassUntil){bypassBtn=null;return}
+  if(btn.closest&&btn.closest("#labi-read-gate"))return;
+  var txt=(btn.textContent||"").trim();
+  /* 胡雅欣：标记已背（单词/句型）前先跟读；取消已背不拦 */
+  if(btn.hasAttribute&&btn.hasAttribute("data-yx-word")&&txt==="标记已背"){
+    var card=btn.parentElement;
+    var spans=card?card.querySelectorAll("span"):[];
+    var word=spans.length>1?spans[1].textContent.trim():"";
+    var say=card?card.querySelector("[data-yx-say]"):null;
+    if(englishOK(word)){e.preventDefault();e.stopPropagation();gateThen(btn,word,say,"标记已背");return}
+  }
+  if(btn.hasAttribute&&btn.hasAttribute("data-yx-sent")&&txt==="标记已背"){
+    var scard=btn.parentElement,sent="";
+    if(scard)scard.querySelectorAll("div").forEach(function(dv){
+      if(!sent&&/font-size:\s*18px/.test(dv.getAttribute("style")||"")&&englishOK(dv.textContent))sent=dv.textContent.trim();
+    });
+    if(englishOK(sent)){e.preventDefault();e.stopPropagation();gateThen(btn,sent,null,"标记已背");return}
+  }
+  /* 主流程关卡：学一学→小题、下一题、完成本关 */
+  if(/^我懂啦，开始/.test(txt)||txt==="下一题"||txt==="完成本关"){
+    var overlay=btn.closest?btn.closest("div.fixed"):null;
+    if(!overlay||!overlay.querySelector('button[aria-label="退出本关"]'))return;
+    if(isTestMode(overlay))return; /* 管理员测试模式不记录、不拦 */
+    var t=lessonTarget(btn,overlay);
+    e.preventDefault();e.stopPropagation();
+    gateThen(btn,t.text,t.listenBtn,t.label);
+  }
+},true);
+})();
+</script>
+<script>
+/* 发音修复（2027-01-02）：错题/生词本/听音题点单词多数无声排查结论——
+   预录映射覆盖主课程全部单词/例句/听力音频（360条，逐条验过有声），无声出在播放通道：
+   安卓 Chrome 对 data: URI 媒体元素播放不稳定 + 复用单个 Audio 元素。修复：
+   1) 所有 data:audio 播放自动转 Blob URL（覆盖 bundle 内部 ft 播放：听音题大喇叭/自动朗读等）；
+   2) 能从界面确定文本的发音按钮改走独立播放器（每次新建元素，预录优先）；
+   3) 预录没有的词（胡雅欣1600词表多数、句型等）走在线发音兜底并如实标注需联网；
+      安卓平板无英文 TTS 引擎会静默，所以 TTS 只作最后兜底，失败明确提示不假装出声。 */
+(function(){
+"use strict";
+var PRE={"Anna is from Canada. She likes music and drawing.":59,"Astronauts fly to the Moon in a rocket.":60,"At 7:30, Simon has breakfast. At 8:00, lessons begin.":61,"At 8:00":62,"Canada":63,"China":64,"Each stamp has a story to tell.":65,"Enjoy your trip!":66,"Fish live in the sea.":67,"Good morning!":68,"Good morning! Open your book, please.":69,"He goes to school by bus every day.":70,"He is Tom. She is Lily. It is a dog.":71,"He plays basketball after school.":72,"Hello, let's learn English.":73,"Her":74,"Hi, I'm Lily. What's your name?":75,"His":76,"How":77,"How can I get to the museum?":78,"How can I get to the museum? — Take the metro.":79,"How can I get to the station?":80,"How many coins do you have?":81,"How many stamps do you have? — About fifty.":82,"I am a student. She is my friend. They are happy.":83,"I am going to be a teacher.":84,"I am going to study English.":85,"I am going to visit Beijing.":86,"I bought a ticket yesterday.":87,"I collect coins.":88,"I collect coins. I have thirty coins. They are interesting.":89,"I collect stamps. It is my hobby.":90,"I do homework in the evening.":91,"I get up at seven and have breakfast.":92,"I want to join the music club.":93,"I went to the beach yesterday.":94,"I will go to the Moon.":95,"I will go to the Moon. I will see the Earth.":96,"I'm from Shenzhen.":97,"If you go to Shanghai, you will see the Bund.":98,"If you visit Shenzhen, you will like the sea.":99,"In":100,"In autumn, the leaves turn yellow and fall.":101,"In the future, people will live on the Moon.":102,"In the morning, I read English. In the evening, I do homework.":103,"Is this yours?":104,"It is sunny and warm in spring.":105,"It is windy and cool in autumn.":106,"Keep the park clean!":107,"Last Sunday, I went to the beach. It was fun.":108,"Last Sunday, we went to the park and had a picnic.":109,"Lily":110,"Moon":111,"Music and drawing":112,"My best friend is Lily.":113,"My dream is to fly to space.":114,"My favourite hobby is drawing.":115,"My favourite season is autumn. It is cool. I can fly kites.":116,"My favourite season is spring.":117,"My sister studies English every evening.":118,"Nice to meet you.":119,"Old stamps are interesting.":120,"Open your book.":121,"Save":122,"Save water! Protect animals!":123,"School finishes at five.":124,"Shanghai is a famous city in Asia.":125,"Shanghai is a famous city.":126,"She":127,"She is my sister.":128,"She likes drawing.":129,"Shenzhen is a big city.":130,"Shenzhen is a city in China. You can visit the sea.":131,"Sunday":132,"The Earth is amazing. There is water and air on it.":133,"The Earth is our home.":134,"The flowers are beautiful in spring.":135,"The grass is green in spring.":136,"There are forests and rivers on Earth.":137,"There are many animals in the forest.":138,"There is a park near my home. There are many trees in it.":139,"They are going to have a space party.":140,"They are students.":141,"This is Tom. He likes football. He is funny.":142,"This is my friend.":143,"This is my stamp. That is her coin.":144,"This stamp is mine. That one is hers.":145,"We had a picnic in the park.":146,"We played football yesterday.":147,"We saw many animals at the zoo.":148,"We should not throw rubbish.":149,"We should plant trees.":150,"We should plant trees. We should not throw rubbish.":151,"We swim in summer.":152,"We will take photos on the Moon.":153,"We will visit the space museum tomorrow.":154,"What did you do last weekend? — I visited my grandparents.":155,"What did you do yesterday?":156,"What do you collect?":157,"What do you do after school?":158,"What time do you get up?":159,"What time do you get up? — At six thirty.":160,"What's the weather like today?":161,"What's the weather like today? — It's sunny.":162,"What's the weather like?":163,"What's your name?":164,"When is the English class? — At nine.":165,"Where":166,"Who":167,"Who is your best friend? — Lily.":168,"Why":169,"You can walk along the Bund and see tall buildings.":170,"about":171,"activity":172,"after":173,"age":174,"air":175,"along":176,"always":177,"am":178,"amazing":179,"animal":180,"animals":181,"are":182,"art":183,"asia":184,"astronaut":185,"autumn":186,"basketball":187,"beach":188,"beautiful":189,"because":190,"begin":191,"best":192,"blue":193,"book":194,"bought":195,"breakfast":196,"bring":197,"brother":198,"building":199,"buildings":200,"bus":201,"buy":202,"camera":203,"capital":204,"cat":205,"centre":206,"chair":207,"city":208,"class":209,"classmate":210,"clean":211,"cloudy":212,"club":213,"coin":214,"cold":215,"collect":216,"comes":217,"cool":218,"country":219,"cup":220,"diary":221,"drawing":222,"dream":223,"each":224,"early":225,"earth":226,"email":227,"energy":228,"enjoy":229,"evening":230,"exciting":231,"famous":232,"fast":233,"father":234,"favourite":235,"fifty":236,"film":237,"finish":238,"fish":239,"fish, chair, three, tea, book":240,"fly":241,"food":242,"football":243,"forest":244,"friend":245,"from":246,"fun":247,"funny":248,"future":249,"game":250,"get":251,"goes":252,"grade":253,"grandparent":254,"grass":255,"great":256,"green":257,"grow":258,"guide":259,"had":260,"happy":261,"has":262,"he":263,"helpful":264,"her":265,"hers":266,"his":267,"hobby":268,"holiday":269,"home":270,"homework":271,"hot":272,"hotel":273,"how":274,"if":275,"interesting":276,"is":277,"join":278,"kind":279,"kite":280,"kites":281,"land":282,"last":283,"leaf":284,"lesson":285,"library":286,"like":287,"likes":288,"listen":289,"live":290,"lunch":291,"many":292,"map":293,"meet":294,"metro":295,"mine":296,"model":297,"moon":298,"morning":299,"mother":300,"mountain":301,"museum":302,"music":303,"my":304,"name":305,"near":306,"nice":307,"noon":308,"old":309,"open":310,"ours":311,"outing":312,"park":313,"party":314,"pen":315,"people":316,"photo":317,"photos":318,"picnic":319,"place":320,"plan":321,"planet":322,"plant":323,"play":324,"played":325,"playground":326,"plays":327,"pollution":328,"protect":329,"rain":330,"rains":331,"rainy":332,"read":333,"red":334,"red, blue, one, two, mother, father":335,"river":336,"rocket":337,"rubbish":338,"save":339,"saw":340,"school":341,"sea":342,"season":343,"see":344,"see /siː/ · sit /sɪt/ · pen /pen/ · cat /kæt/ · cup /kʌp/":345,"she":346,"ship":347,"should":348,"show":349,"sister":350,"sit":351,"sky":352,"sleep":353,"snow":354,"space":355,"spaceship":356,"spring":357,"stamp":358,"stamps":359,"stand":360,"star":361,"station":362,"stay":363,"story":364,"student":365,"students":366,"studies":367,"study":368,"subject":369,"summer":370,"sunny":371,"swim":372,"take":373,"tall":374,"tea":375,"teacher":376,"tell":377,"their":378,"them":379,"they":380,"thirty":381,"three":382,"time":383,"tired":384,"tomorrow":385,"travel":386,"tree":387,"trip":388,"try":389,"up":390,"usually":391,"visit":392,"walk":393,"warm":394,"was":395,"watch":396,"watched":397,"watches":398,"water":399,"we":400,"weather":401,"weekend":402,"went":403,"were":404,"when":405,"where":406,"who":407,"why":408,"will":409,"will see":410,"windy":411,"winter":412,"write":413,"yellow":414,"yesterday":415,"your":416,"yours":417,"zoo":418}; /* text -> window.__A__ index（与 bundle 内 Cn 映射一致，静态核对生成） */
+var PRE_LOWER={};
+Object.keys(PRE).forEach(function(k){PRE_LOWER[k.toLowerCase()]=PRE[k]});
+function preIndex(text){
+  var t=String(text||"").trim();
+  if(PRE[t]!=null)return PRE[t];
+  if(PRE_LOWER[t.toLowerCase()]!=null)return PRE_LOWER[t.toLowerCase()];
+  var stripped=t.replace(/[.!?。]+$/,"").trim();
+  if(PRE[stripped]!=null)return PRE[stripped];
+  if(PRE_LOWER[stripped.toLowerCase()]!=null)return PRE_LOWER[stripped.toLowerCase()];
+  return null;
+}
+/* ---------- data:audio -> Blob URL（全局，含 bundle 内部播放） ---------- */
+var blobCache={};
+function dataToBlobUrl(uri){
+  var key=uri.length+":"+uri.slice(0,64)+":"+uri.slice(-32);
+  if(blobCache[key])return blobCache[key];
+  try{
+    var comma=uri.indexOf(","),meta=uri.slice(0,comma),b64=uri.slice(comma+1);
+    var mime=(meta.match(/data:([^;]+)/)||[])[1]||"audio/mpeg";
+    var bin=atob(b64),bytes=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+    var url=URL.createObjectURL(new Blob([bytes],{type:mime}));
+    blobCache[key]=url;return url;
+  }catch(e){return uri}
+}
+try{
+  var proto=HTMLMediaElement.prototype;
+  var desc=Object.getOwnPropertyDescriptor(proto,"src");
+  if(desc&&desc.set&&desc.get){
+    Object.defineProperty(proto,"src",{
+      configurable:true,enumerable:desc.enumerable,
+      get:function(){return desc.get.call(this)},
+      set:function(v){
+        if(typeof v==="string"&&v.indexOf("data:audio")===0)v=dataToBlobUrl(v);
+        return desc.set.call(this,v);
+      }
+    });
+  }
+}catch(e){}
+/* ---------- 提示条 ---------- */
+var toastEl=null,toastTimer=null;
+function toast(msg){
+  if(!toastEl){
+    toastEl=document.createElement("div");toastEl.id="labi-audio-toast";
+    toastEl.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:170px;z-index:10002;background:#111827;color:#fff;border-radius:999px;padding:10px 18px;font-size:14px;font-weight:800;box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:92vw;text-align:center;display:none";
+    document.body.appendChild(toastEl);
+  }
+  toastEl.textContent=msg;toastEl.style.display="block";
+  if(toastTimer)clearTimeout(toastTimer);
+  toastTimer=setTimeout(function(){toastEl.style.display="none"},3200);
+}
+/* ---------- 独立播放器 ---------- */
+var current=null,playSeq=0;
+function playSrc(src,rate){
+  return new Promise(function(resolve,reject){
+    var a=new Audio();
+    a.preload="auto";a.playsInline=true;a.muted=false;a.volume=1;
+    try{a.playbackRate=Math.max(0.5,Math.min(1.5,rate||1));a.preservesPitch=true}catch(e){}
+    if(current){try{current.pause()}catch(e){}}
+    current=a;
+    var settled=false;
+    function ok(){if(!settled){settled=true;resolve()}}
+    function bad(e){if(!settled){settled=true;reject(e||new Error("play-failed"))}}
+    a.addEventListener("playing",ok);
+    a.addEventListener("ended",ok);
+    a.addEventListener("error",function(){bad(new Error("media-error"))});
+    a.src=src;
+    var p;
+    try{p=a.play()}catch(e){bad(e);return}
+    if(p&&p.catch)p.catch(bad);
+    setTimeout(function(){
+      if(settled)return;
+      if(a.ended||a.currentTime>0.03||!a.paused)ok();
+      else bad(new Error("stalled"));
+    },1600);
+  });
+}
+function onlineUrls(text){
+  var q=encodeURIComponent(text);
+  return[
+    "https://dict.youdao.com/dictvoice?audio="+q+"&type=2",
+    "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&q="+q+"&tl=en"
+  ];
+}
+async function playEnglish(text,rate){
+  text=String(text||"").trim();
+  if(!text)return false;
+  var seq=++playSeq;
+  if(window.__LABI_PAUSE_BGM__)try{window.__LABI_PAUSE_BGM__(true)}catch(e){}
+  var idx=preIndex(text);
+  if(idx!=null&&window.__A__&&window.__A__[idx]){
+    try{await playSrc(window.__A__[idx],rate);return true}catch(e){}
+    if(seq!==playSeq)return false;
+  }
+  /* 预录没有或预录播放失败 -> 在线发音兜底（如实标注） */
+  var urls=onlineUrls(text);
+  for(var i=0;i<urls.length;i++){
+    try{
+      await playSrc(urls[i],rate);
+      if(idx==null)toast("「"+text+"」没有预录发音，已用在线发音（需要联网）");
+      return true;
+    }catch(e){if(seq!==playSeq)return false}
+  }
+  /* 最后兜底：设备英文 TTS（安卓平板可能没有英文引擎，会静默——所以失败要明说） */
+  try{
+    if("speechSynthesis"in window){
+      var voices=speechSynthesis.getVoices()||[];
+      var en=voices.filter(function(v){return /^en/i.test(v.lang)})[0];
+      if(en){
+        var u=new SpeechSynthesisUtterance(text);u.lang="en-US";u.rate=rate||0.9;u.voice=en;
+        speechSynthesis.cancel();speechSynthesis.speak(u);
+        toast("已用设备英文朗读播放「"+text+"」");
+        return true;
+      }
+    }
+  }catch(e){}
+  toast("发音没播出来：先看平板音量和网络，再点一次「"+text+"」");
+  return false;
+}
+window.__LABI_PLAY_EN__=playEnglish;
+window.__LABI_PRE_INDEX__=preIndex;
+/* ---------- 拦截能确定文本的发音按钮 ---------- */
+function englishOK(t){
+  t=String(t||"").trim();
+  var latin=(t.match(/[A-Za-z]/g)||[]).length,han=(t.match(/[一-鿿]/g)||[]).length;
+  return latin>=2&&han<=latin;
+}
+function latinRun(t){
+  var runs=String(t||"").match(/[A-Za-z][A-Za-z'’ ,.!?;:-]*/g)||[];
+  runs=runs.map(function(r){return r.replace(/___+/g," ").replace(/\s+/g," ").trim()})
+           .filter(function(r){return (r.match(/[A-Za-z]/g)||[]).length>=3});
+  runs.sort(function(a,b){return b.length-a.length});
+  return runs[0]||"";
+}
+function answerText(overlay){
+  var status=overlay.querySelector('[role="status"]');
+  var assembled=overlay.querySelector('[aria-label="你排出的句子"],[aria-label="你拼出的词"]');
+  if(assembled){
+    var parts=[];assembled.querySelectorAll("button").forEach(function(b){parts.push(b.textContent.trim())});
+    var joined=assembled.getAttribute("aria-label")==="你排出的句子"?parts.join(" "):parts.join("");
+    if(englishOK(joined))return joined;
+  }
+  if(status){var b=status.querySelector("b");if(b&&englishOK(b.textContent))return b.textContent.trim()}
+  var opt=null;
+  overlay.querySelectorAll("button").forEach(function(b){
+    if(!opt&&/border-emerald-400/.test(b.className||"")&&englishOK(b.textContent))opt=b;
+  });
+  if(opt)return opt.textContent.trim();
+  var input=overlay.querySelector('input[aria-label="填写答案"]');
+  if(input&&englishOK(input.value))return input.value.trim();
+  var stem=overlay.querySelector("h2");
+  return stem?latinRun(stem.textContent):"";
+}
+document.addEventListener("click",function(e){
+  var btn=e.target&&e.target.closest?e.target.closest("button"):null;
+  if(!btn)return;
+  if(btn.closest&&btn.closest("#labi-read-gate"))return; /* 跟读面板自己处理（含调用本播放器） */
+  var label=btn.getAttribute&&btn.getAttribute("aria-label")||"";
+  var txt=(btn.textContent||"").trim();
+  var m=label.match(/^听发音\s+(.+)$/);
+  if(m){e.preventDefault();e.stopPropagation();playEnglish(m[1].trim());return}
+  if(btn.hasAttribute&&btn.hasAttribute("data-yx-say")){
+    var card=btn.parentElement,spans=card?card.querySelectorAll("span"):[];
+    var word=spans.length>1?spans[1].textContent.trim():"";
+    if(word){e.preventDefault();e.stopPropagation();playEnglish(word);return}
+  }
+  if(btn.hasAttribute&&btn.hasAttribute("data-yx-sent-say")){
+    e.preventDefault();e.stopPropagation();playEnglish(btn.getAttribute("data-yx-sent-say"));return;
+  }
+  if(txt==="听例句"||txt==="慢速听一遍"){
+    var box=btn.parentElement&&btn.parentElement.parentElement;
+    var p=box?box.querySelector("p"):null;
+    if(p&&englishOK(p.textContent)){
+      e.preventDefault();e.stopPropagation();
+      playEnglish(p.textContent.trim(),txt==="慢速听一遍"?0.7:1);return;
+    }
+  }
+  if(txt==="听答案发音"){
+    var overlay=btn.closest?btn.closest("div.fixed"):null;
+    if(overlay){
+      var ans=answerText(overlay);
+      if(ans){e.preventDefault();e.stopPropagation();playEnglish(ans);return}
+    }
+  }
+  if(txt==="点我试听"){
+    e.preventDefault();e.stopPropagation();playEnglish("Hello, let's learn English.");return;
+  }
+  if(label==="听题目发音"){
+    var li=btn.closest?btn.closest("li"):null;
+    if(li){
+      var ansEl=li.querySelector("b");
+      var stemEl=li.querySelector("p");
+      var t=(ansEl&&englishOK(ansEl.textContent))?ansEl.textContent.trim():(stemEl?latinRun(stemEl.textContent):"");
+      if(t){e.preventDefault();e.stopPropagation();playEnglish(t);return}
+    }
+  }
+  /* 听音题大喇叭/听一听：题目音频文本不在界面上（防看答案），不拦截，
+     bundle 内部播放已由上面的 Blob URL 转换修复。 */
+},true);
+/* 胡雅欣句型卡补「听句型」按钮（原只有标记已背，无发音入口） */
+function addSentSayButtons(){
+  document.querySelectorAll("[data-yx-sent]").forEach(function(btn){
+    var card=btn.parentElement;
+    if(!card||card.querySelector("[data-yx-sent-say]"))return;
+    var sent="";
+    card.querySelectorAll("div").forEach(function(dv){
+      if(!sent&&/font-size:\s*18px/.test(dv.getAttribute("style")||"")&&englishOK(dv.textContent))sent=dv.textContent.trim();
+    });
+    if(!sent)return;
+    var b=document.createElement("button");
+    b.setAttribute("data-yx-sent-say",sent);
+    b.textContent="🔊 听句型";
+    b.style.cssText="margin:10px 8px 0 0;border:2px solid #111827;border-radius:12px;padding:8px 12px;font-weight:900;cursor:pointer;background:#dbeafe;color:#111827";
+    btn.parentElement.insertBefore(b,btn);
+  });
+}
+setInterval(addSentSayButtons,1200);
+})();
 </script>
 </body>
 </html>
